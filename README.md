@@ -1,74 +1,99 @@
-# SaaS Customer Churn Survival, Cohort Retention & LTV Prediction Suite
+# SaaS Customer Churn Survival, Cohort Retention & LTV Prediction
 
-An end-to-end, beginner-friendly **B2B SaaS Analytics & Machine Learning** project engineered to cover all five syllabus units (**Units I–V / CO1–CO4**) cleanly, reproducibly, and offline.
+An end-to-end B2B SaaS analytics pipeline for modeling customer churn, cohort retention, monthly recurring revenue (MRR) trends, and customer lifetime value (LTV).
+
+The project generates synthetic multi-table SaaS subscription data (`customers`, `subscriptions`, `usage_events`, `invoices`) and runs it through data ingestion, statistical modeling, vectorized survival analysis, HDF5/memmap persistence, PySpark ETL, and a multi-task PyTorch neural network.
 
 ---
 
-## 1. Project Architecture
+## Project Structure
 
 ```text
 Honors_Project/
-├── README.md                              # Documentation & rubric mapping
-├── requirements.txt                       # Python dependencies
-├── pyproject.toml                         # Root package metadata
-├── run_pipeline.py                        # One-command end-to-end runner
-├── spark_saas_pkg/                        # Standalone PySpark package (.whl)
+├── README.md
+├── requirements.txt
+├── pyproject.toml
+├── run_pipeline.py                        # Runs the full pipeline end to end
+├── spark_saas_pkg/                        # Installable PySpark ETL & audit package (.whl)
 │   ├── pyproject.toml
-│   ├── dist/                              # Built .whl artifact
 │   └── src/saas_spark_audit/
 │       ├── __init__.py
-│       └── etl_audit.py                   # PySpark RDD, DataFrame ETL & Catalyst plan
+│       └── etl_audit.py                   # RDD revenue audit, DataFrame ETL, Catalyst plans
 ├── src/saas_analytics/
 │   ├── __init__.py
-│   ├── data_generator.py                  # Synthetic 4-table B2B SaaS generator
-│   ├── part_a_wrangling.py                # Part A: OOP, ABCs, Exceptions, Joins, Reshape
-│   ├── part_b_modeling.py                 # Part B: Patsy OLS, ARIMA & Leak-free Sklearn
-│   ├── part_c_numpy.py                    # Part C: Strides, Views, Ufuncs, @vectorize/@guvectorize
-│   ├── part_d_storage_viz.py              # Part D: Structured dtypes, @njit, memmap, HDF5, Plots
-│   └── part_e_pyspark_dl.py               # Part E: Packaged PySpark (.whl) -> PyTorch DL
-├── tests/
-│   ├── conftest.py
-│   └── test_all_parts.py                  # Unit & integration tests for Parts A–E
-├── data/                                  # Generated raw & processed CSV datasets
-└── outputs/                               # Plots, HDF5/memmap files, Catalyst plan & JSON summary
+│   ├── data_generator.py                  # Synthetic 4-table B2B SaaS dataset generator
+│   ├── part_a_wrangling.py                # OOP loaders, validation, joins, cohort pivot/melt
+│   ├── part_b_modeling.py                 # Patsy OLS, ARIMA MRR forecast, sklearn pipelines
+│   ├── part_c_numpy.py                    # Strided views, ufuncs, Numba @vectorize/@guvectorize
+│   ├── part_d_storage_viz.py              # Structured dtypes, @njit Monte Carlo, memmap, HDF5, plots
+│   └── part_e_pyspark_dl.py               # Spark feature handoff & dual-head PyTorch network
+└── tests/
+    ├── conftest.py
+    └── test_all_parts.py                  # Unit and integration tests
 ```
 
 ---
 
-## 2. 30-Mark Evaluation Rubric Mapping
+## Pipeline Overview
 
-| Rubric Module | Core Deliverables Implemented | File & Key Symbols |
-|---|---|---|
-| **Part A: OOP & Wrangling (6 Marks)** | Custom Exception hierarchy (`SaaSAnalyticsError`, `IngestionError`, `SchemaMismatchError`, `DataValidationError`), `BaseDataLoader(ABC)` + `CSVDataLoader` / `JSONDataLoader` + `LoaderFactory`, `SaaSAccount` class, relational joins across 4 tables, `pivot`/`melt` cohort retention reshape, Pandas GroupBy method chaining (`.pipe`, `.assign`, `.groupby`, `.agg`). | `src/saas_analytics/part_a_wrangling.py` (`SaaSDataPipeline`, `LoaderFactory`, `BaseDataLoader`) |
-| **Part B: Statistical & ML Modeling (6 Marks)** | Declarative Patsy formula (`Treatment` & `Sum` contrasts + `plan_tier * seats` and `tenure_months:avg_tickets` interactions), `statsmodels` OLS with diagnostics (R², Adj R², DW, Jarque-Bera, Breusch-Pagan, VIF), `ARIMA(1,1,1)` with ADF + Ljung-Box + 6-month CI forecast, leak-free `ColumnTransformer` + `Pipeline` + `StratifiedKFold` CV. | `src/saas_analytics/part_b_modeling.py` (`fit_patsy_ols_with_diagnostics`, `fit_arima_mrr_forecast`, `train_leakfree_ml_pipelines`) |
-| **Part C: NumPy Vectorization (6 Marks)** | C-order vs Fortran-order `strides` inspection, zero-copy `sliding_window_view` (`np.shares_memory` verified), broadcasting discounted cashflows, `np.add.reduceat`, `np.multiply.outer`, `np.add.accumulate`, `np.maximum.accumulate`, Numba `@vectorize` & `@guvectorize`. | `src/saas_analytics/part_c_numpy.py` (`weibull_survival_ufunc`, `gu_discounted_cum_ltv`, `inspect_memory_layout_and_rolling_views`) |
-| **Part D: Storage & Visualization (6 Marks)** | Structured NumPy dtype (`CUSTOMER_RECORD_DTYPE`), `@njit(parallel=True)` `prange` Monte Carlo LTV simulator + Python speedup benchmark, out-of-core chunked `np.memmap`, gzip-compressed hierarchical `HDF5`, 3 multi-panel Seaborn/Matplotlib diagnostic figures. | `src/saas_analytics/part_d_storage_viz.py` (`monte_carlo_ltv_njit_parallel`, `persist_memmap_and_hdf5`, `generate_diagnostic_plots`) |
-| **Part E: PySpark & Deep Learning (6 Marks)** | Packaged PySpark ETL/audit `.whl` (`saas-spark-audit`), RDD `filter`/`map`/`reduceByKey` audit, DataFrame joins & Window ranking, Catalyst execution plan (`df.explain(mode="extended")`), PyTorch dual-head `SaaSChurnLTVNet` trained on Spark-engineered features. | `spark_saas_pkg/src/saas_spark_audit/etl_audit.py` & `src/saas_analytics/part_e_pyspark_dl.py` (`SaaSChurnLTVNet`) |
+1. **Data Generation & Wrangling (`data_generator.py`, `part_a_wrangling.py`)**
+   - Generates 1,200 B2B SaaS accounts across 12 monthly cohorts with usage logs and billing records.
+   - Uses an abstract loader hierarchy (`BaseDataLoader`, `CSVDataLoader`, `JSONDataLoader`, `LoaderFactory`) with custom validation exceptions (`IngestionError`, `SchemaMismatchError`, `DataValidationError`).
+   - Joins all four tables into a customer-level feature table and builds wide/long cohort retention matrices.
+
+2. **Statistical & Machine Learning Models (`part_b_modeling.py`)**
+   - Fits a `statsmodels` OLS model for LTV using declarative Patsy formulas with `Treatment`/`Sum` contrasts and interaction terms (`plan_tier * seats`, `tenure_months:avg_tickets`), along with Durbin-Watson, Jarque-Bera, Breusch-Pagan, and VIF checks.
+   - Forecasts 6-month total MRR using `ARIMA(1, 1, 1)` with ADF and Ljung-Box diagnostics.
+   - Trains leak-free scikit-learn `Pipeline` + `ColumnTransformer` models (`LogisticRegression`, `RandomForestClassifier`, and `GradientBoostingRegressor`) with `StratifiedKFold` cross-validation.
+
+3. **Vectorized Survival & Cashflow Curves (`part_c_numpy.py`)**
+   - Compares C-order vs Fortran-order memory strides and builds zero-copy rolling API usage views via `sliding_window_view` (`np.shares_memory` verified).
+   - Uses NumPy broadcasting, `np.add.reduceat`, `np.multiply.outer`, `np.add.accumulate`, and `np.maximum.accumulate` alongside Numba `@vectorize` (Weibull survival) and `@guvectorize` (discounted cumulative LTV curves).
+
+4. **Parallel Simulation, Storage & Plots (`part_d_storage_viz.py`)**
+   - Runs a parallel Monte Carlo LTV simulation with `@njit(parallel=True)` (`prange`) and benchmarks it against a pure-Python baseline.
+   - Persists outputs to structured NumPy arrays, chunked out-of-core `np.memmap` files, and gzip-compressed `HDF5` groups.
+   - Exports three multi-panel diagnostic figures to `outputs/plots/`.
+
+5. **Distributed ETL & Deep Learning (`spark_saas_pkg/`, `part_e_pyspark_dl.py`)**
+   - Packages the PySpark RDD and DataFrame ETL pipeline as a standalone `.whl` (`saas-spark-audit`) and captures Catalyst execution plans (`df.explain(mode="extended")`).
+   - Trains a dual-head PyTorch MLP (`SaaSChurnLTVNet`) on the Spark-engineered features to jointly predict churn probability (`BCEWithLogitsLoss`) and customer LTV (`MSELoss`).
 
 ---
 
-## 3. Quick Start (Beginner-Friendly Guide)
+## Setup & Usage
 
-### Step 1: Activate the Virtual Environment & Build/Install the PySpark `.whl`
+> **Prerequisites:** Python 3.10+ and Java 17 (for PySpark).
+
+### 1. Create and activate a virtual environment
 
 ```powershell
-# Activate virtual environment (Windows PowerShell)
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
-# Build the PySpark audit wheel (.whl) and install it
-python -m build spark_saas_pkg
+### 2. Build and install the PySpark audit wheel
+
+```powershell
+python -m build --no-isolation --wheel spark_saas_pkg
 pip install --force-reinstall spark_saas_pkg\dist\saas_spark_audit-0.1.0-py3-none-any.whl
 ```
 
-### Step 2: Run the Complete End-to-End Pipeline
+### 3. Run the pipeline
 
 ```powershell
 python run_pipeline.py
 ```
 
-This automatically generates the 4 B2B SaaS datasets, runs Parts A through E, saves diagnostic plots in `outputs/plots/`, saves HDF5/memmap storage in `outputs/storage/`, saves the Catalyst plan in `outputs/catalyst_plan.txt`, and writes `outputs/summary_report.json`.
+Generated artifacts are saved to:
+- `data/raw/` and `data/processed/` — synthetic and joined CSV tables
+- `outputs/plots/` — cohort retention heatmap, survival curves, OLS/ARIMA diagnostics, ROC curves, and Numba benchmarks
+- `outputs/storage/` — `saas_analytics.h5` and `cum_ltv_tensor.dat`
+- `outputs/models/saas_churn_ltv_net.pt` — trained PyTorch checkpoint
+- `outputs/catalyst_plan.txt` and `outputs/summary_report.json`
 
-### Step 3: Run Unit & Integration Tests
+### 4. Run tests
 
 ```powershell
 pytest -v
