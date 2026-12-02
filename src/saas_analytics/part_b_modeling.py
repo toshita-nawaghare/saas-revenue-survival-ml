@@ -18,12 +18,15 @@ Implements:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List
 
+import joblib
 import numpy as np
 import pandas as pd
 import patsy
 import statsmodels.api as sm
+from lifelines import KaplanMeierFitter, WeibullAFTFitter
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestClassifier
 from sklearn.impute import SimpleImputer
@@ -197,7 +200,6 @@ def train_leakfree_ml_pipelines(master_df: pd.DataFrame) -> Dict[str, Any]:
         "api_calls_per_seat",
         "seat_utilization",
         "failed_payment_rate",
-        "usage_trend_ratio",
         "is_annual",
     ]
     categorical_features = ["plan_tier", "region", "industry", "acquisition_channel", "company_size"]
@@ -287,13 +289,98 @@ def train_leakfree_ml_pipelines(master_df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
-def run_part_b(master_df: pd.DataFrame, monthly_mrr_df: pd.DataFrame) -> Dict[str, Any]:
-    """Execute all Part B statistical & ML models."""
+def build_survival_design_df(df: pd.DataFrame, include_targets: bool = True) -> pd.DataFrame:
+    """Build clean covariate DataFrame for `lifelines.WeibullAFTFitter`."""
+    out = pd.DataFrame(
+        {
+            "is_annual": df["is_annual"].astype(float),
+            "seats": df["seats"].astype(float),
+            "avg_tickets": df["avg_tickets"].fillna(0.0).astype(float),
+            "seat_utilization": df["seat_utilization"].fillna(0.5).astype(float),
+            "failed_payment_rate": df["failed_payment_rate"].fillna(0.0).astype(float),
+            "plan_growth": (df["plan_tier"] == "Growth").astype(float),
+            "plan_enterprise": (df["plan_tier"] == "Enterprise").astype(float),
+        },
+        index=df.index,
+    )
+    if include_targets:
+        out["tenure_months"] = df["tenure_months"].astype(float)
+        out["churned"] = df["churned"].astype(int)
+    return out
+
+
+def fit_lifelines_survival_models(master_df: pd.DataFrame) -> Dict[str, Any]:
+    """
+    Fit genuine survival analysis models on right-censored `(tenure_months, churned)` data:
+    1. `KaplanMeierFitter` overall and per `plan_tier` (empirical survival + 95% CI).
+    2. `WeibullAFTFitter` parametric survival regression estimating per-customer
+       median survival months, scale/shape parameters, and monthly hazard rates.
+    """
+    km_curves: Dict[str, Dict[str, Any]] = {}
+    for label, subset in [("All Customers", master_df)] + [
+        (tier, master_df.loc[master_df["plan_tier"] == tier])
+        for tier in ["Enterprise", "Growth", "Starter"]
+    ]:
+        kmf = KaplanMeierFitter()
+        kmf.fit(
+            durations=subset["tenure_months"].astype(float),
+            event_observed=subset["churned"].astype(int),
+            label=label,
+        )
+        sf = kmf.survival_function_
+        ci = kmf.confidence_interval_
+        km_curves[label] = {
+            "timeline": sf.index.to_numpy(dtype=float).tolist(),
+            "survival": sf[label].to_numpy(dtype=float).tolist(),
+            "ci_lower": ci[f"{label}_lower_0.95"].to_numpy(dtype=float).tolist(),
+            "ci_upper": ci[f"{label}_upper_0.95"].to_numpy(dtype=float).tolist(),
+            "median_months": None if np.isinf(kmf.median_survival_time_) else float(kmf.median_survival_time_),
+        }
+
+    surv_df = build_survival_design_df(master_df, include_targets=True)
+    aft = WeibullAFTFitter(penalizer=0.01)
+    aft.fit(surv_df, duration_col="tenure_months", event_col="churned")
+
+    # Extract fitted Weibull shape (rho) and per-customer scale/hazard from data
+    cov_df = surv_df.drop(columns=["tenure_months", "churned"])
+    median_months = np.clip(aft.predict_median(cov_df).to_numpy(dtype=float), 1.0, 120.0)
+    rho = float(np.exp(aft.params_.loc[("rho_", "Intercept")]))
+    scale_inv = (np.log(2.0) ** (1.0 / rho)) / median_months
+    monthly_hazard = np.clip(1.0 - (0.5 ** (1.0 / median_months)), 0.002, 0.50)
+
+    return {
+        "km_curves": km_curves,
+        "weibull_aft": aft,
+        "concordance_index": round(float(aft.concordance_index_), 4),
+        "weibull_rho": round(rho, 4),
+        "fitted_median_months": median_months,
+        "fitted_scale_inv": scale_inv,
+        "fitted_monthly_hazard": monthly_hazard,
+    }
+
+
+def run_part_b(
+    master_df: pd.DataFrame,
+    monthly_mrr_df: pd.DataFrame,
+    models_dir: str | Path = "outputs/models",
+) -> Dict[str, Any]:
+    """Execute all Part B statistical, survival & ML models and save artifacts."""
     ols_res = fit_patsy_ols_with_diagnostics(master_df)
     arima_res = fit_arima_mrr_forecast(monthly_mrr_df, forecast_steps=6)
     ml_res = train_leakfree_ml_pipelines(master_df)
+    survival_res = fit_lifelines_survival_models(master_df)
+
+    out_models = Path(models_dir)
+    out_models.mkdir(parents=True, exist_ok=True)
+    joblib.dump(ml_res["lr_pipeline"], out_models / "churn_lr_pipeline.joblib")
+    joblib.dump(ml_res["rf_pipeline"], out_models / "churn_rf_pipeline.joblib")
+    joblib.dump(ml_res["ltv_pipeline"], out_models / "ltv_gbr_pipeline.joblib")
+    joblib.dump(survival_res["weibull_aft"], out_models / "weibull_aft_model.joblib")
+    joblib.dump(survival_res["km_curves"], out_models / "km_curves.joblib")
+
     return {
         "ols": ols_res,
         "arima": arima_res,
         "ml": ml_res,
+        "survival": survival_res,
     }

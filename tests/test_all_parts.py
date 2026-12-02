@@ -58,6 +58,9 @@ def test_part_a_oop_exceptions_and_wrangling(sample_raw_dir: Path, tmp_path: Pat
     pipe = SaaSDataPipeline(raw_dir=sample_raw_dir, processed_dir=tmp_path / "processed")
     res = pipe.run_and_save()
     assert len(res["master_df"]) == 240
+    ov = res["overall_summary"]
+    assert ov["total_customers"] == ov["active_customers"] + ov["churned_customers"] == 240
+    assert 0.0 <= ov["overall_churn_pct"] <= 100.0
     assert 0 in res["retention_matrix"].columns
     assert (res["retention_matrix"][0] == 100.0).all()
     assert isinstance(res["sample_account"], SaaSAccount)
@@ -67,7 +70,7 @@ def test_part_a_oop_exceptions_and_wrangling(sample_raw_dir: Path, tmp_path: Pat
 def test_part_b_statistical_and_ml_modeling(sample_raw_dir: Path, tmp_path: Path) -> None:
     pipe = SaaSDataPipeline(raw_dir=sample_raw_dir, processed_dir=tmp_path / "processed")
     part_a = pipe.run_and_save()
-    res = run_part_b(part_a["master_df"], part_a["monthly_mrr"])
+    res = run_part_b(part_a["master_df"], part_a["monthly_mrr"], models_dir=tmp_path / "models")
 
     assert res["ols"]["diagnostics"]["r2"] > 0.3
     assert any("C(plan_tier" in c for c in res["ols"]["design_columns"])
@@ -75,6 +78,10 @@ def test_part_b_statistical_and_ml_modeling(sample_raw_dir: Path, tmp_path: Path
     assert len(res["arima"]["forecast_mean"]) == 6
     assert 0.5 <= res["ml"]["churn_metrics"]["rf_test_auc"] <= 1.0
     assert res["ml"]["ltv_metrics"]["test_rmse"] > 0.0
+    assert 0.5 <= res["survival"]["concordance_index"] <= 1.0
+    assert "Enterprise" in res["survival"]["km_curves"]
+    assert (tmp_path / "models" / "churn_rf_pipeline.joblib").exists()
+    assert (tmp_path / "models" / "weibull_aft_model.joblib").exists()
 
 
 def test_part_c_numpy_strided_views_and_numba(sample_raw_dir: Path, tmp_path: Path) -> None:
@@ -101,10 +108,21 @@ def test_part_c_numpy_strided_views_and_numba(sample_raw_dir: Path, tmp_path: Pa
 def test_part_d_storage_parallel_and_plots(sample_raw_dir: Path, tmp_path: Path) -> None:
     pipe = SaaSDataPipeline(raw_dir=sample_raw_dir, processed_dir=tmp_path / "processed")
     part_a = pipe.run_and_save()
-    part_b = run_part_b(part_a["master_df"], part_a["monthly_mrr"])
-    part_c = run_part_c(part_a["master_df"], pipe.tables["usage_events"], pipe.tables["invoices"])
+    part_b = run_part_b(part_a["master_df"], part_a["monthly_mrr"], models_dir=tmp_path / "models")
+    part_c = run_part_c(
+        part_a["master_df"],
+        pipe.tables["usage_events"],
+        pipe.tables["invoices"],
+        fitted_scale_inv=part_b["survival"]["fitted_scale_inv"],
+        weibull_rho=part_b["survival"]["weibull_rho"],
+    )
 
-    mc_bench = benchmark_mc_kernels(part_a["master_df"], n_sims=50, max_months=12)
+    mc_bench = benchmark_mc_kernels(
+        part_a["master_df"],
+        n_sims=50,
+        max_months=12,
+        fitted_monthly_hazard=part_b["survival"]["fitted_monthly_hazard"],
+    )
     assert mc_bench["speedup_x"] > 1.0
 
     structured = build_structured_customer_array(part_a["master_df"], mc_bench["mc_ltv"])

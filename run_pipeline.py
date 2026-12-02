@@ -42,20 +42,29 @@ def main() -> None:
     part_a_res = pipeline.run_and_save()
     master_df = part_a_res["master_df"]
     print(f"  - Master customer table shape: {master_df.shape}")
+    ov = part_a_res["overall_summary"]
+    print(f"  - Overall Churn: {ov['total_customers']} total | {ov['active_customers']} active | {ov['churned_customers']} churned ({ov['overall_churn_pct']}%)")
     print(f"  - Cohort retention matrix shape: {part_a_res['retention_matrix'].shape}")
     print(f"  - Sample Account ARR: {part_a_res['sample_account'].company_name} -> ${part_a_res['sample_account'].annual_run_rate():,.2f}")
 
     # Part B: Statistical & ML Modeling
-    print("\n[2/5] Running Part B: Patsy OLS, ARIMA Forecast & Leak-Free Sklearn Pipelines...")
-    part_b_res = run_part_b(master_df, part_a_res["monthly_mrr"])
+    print("\n[2/5] Running Part B: Patsy OLS, ARIMA, Lifelines Survival & Leak-Free Sklearn Pipelines...")
+    part_b_res = run_part_b(master_df, part_a_res["monthly_mrr"], models_dir=ROOT / "outputs" / "models")
     print(f"  - OLS R2={part_b_res['ols']['diagnostics']['r2']} | Test R2={part_b_res['ols']['diagnostics']['test_r2']} | DW={part_b_res['ols']['diagnostics']['durbin_watson']}")
     print(f"  - ARIMA(1,1,1) AIC={part_b_res['arima']['diagnostics']['aic']} | Ljung-Box p={part_b_res['arima']['diagnostics']['ljung_box_pvalue']}")
+    print(f"  - Lifelines Weibull AFT C-Index={part_b_res['survival']['concordance_index']} | Weibull rho={part_b_res['survival']['weibull_rho']}")
     print(f"  - Churn RF CV AUC={part_b_res['ml']['churn_metrics']['rf_cv_auc_mean']} | Test AUC={part_b_res['ml']['churn_metrics']['rf_test_auc']}")
     print(f"  - LTV GBR Test R2={part_b_res['ml']['ltv_metrics']['test_r2']} | RMSE=${part_b_res['ml']['ltv_metrics']['test_rmse']}")
 
     # Part C: NumPy Vectorization & Numba Ufuncs
     print("\n[3/5] Running Part C: Strided Zero-Copy Views, Ufuncs & Numba @vectorize/@guvectorize...")
-    part_c_res = run_part_c(master_df, pipeline.tables["usage_events"], pipeline.tables["invoices"])
+    part_c_res = run_part_c(
+        master_df,
+        pipeline.tables["usage_events"],
+        pipeline.tables["invoices"],
+        fitted_scale_inv=part_b_res["survival"]["fitted_scale_inv"],
+        weibull_rho=part_b_res["survival"]["weibull_rho"],
+    )
     print(f"  - C strides={part_c_res['layout']['c_strides']} vs F strides={part_c_res['layout']['f_strides']}")
     print(f"  - Zero-copy rolling view shares_memory={part_c_res['layout']['shares_memory_zero_copy']}")
     print(f"  - np.add.reduceat max diff vs pandas={part_c_res['ufuncs']['reduceat_max_diff_vs_pandas']:.2e}")
@@ -82,11 +91,19 @@ def main() -> None:
         "part_a": {
             "master_rows": int(len(master_df)),
             "master_cols": int(master_df.shape[1]),
+            "overall_summary": part_a_res["overall_summary"],
             "plan_summary": part_a_res["plan_summary"].to_dict(orient="records"),
         },
         "part_b": {
             "ols_diagnostics": part_b_res["ols"]["diagnostics"],
             "arima_diagnostics": part_b_res["arima"]["diagnostics"],
+            "survival_diagnostics": {
+                "concordance_index": part_b_res["survival"]["concordance_index"],
+                "weibull_rho": part_b_res["survival"]["weibull_rho"],
+                "km_medians": {
+                    k: v["median_months"] for k, v in part_b_res["survival"]["km_curves"].items()
+                },
+            },
             "churn_metrics": part_b_res["ml"]["churn_metrics"],
             "ltv_metrics": part_b_res["ml"]["ltv_metrics"],
         },

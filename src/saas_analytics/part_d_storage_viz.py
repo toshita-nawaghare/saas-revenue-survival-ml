@@ -116,16 +116,19 @@ def monte_carlo_ltv_python(
     return out_ltv
 
 
-def benchmark_mc_kernels(master_df: pd.DataFrame, n_sims: int = 200, max_months: int = 24) -> Dict[str, Any]:
+def benchmark_mc_kernels(
+    master_df: pd.DataFrame,
+    n_sims: int = 200,
+    max_months: int = 24,
+    fitted_monthly_hazard: np.ndarray | None = None,
+) -> Dict[str, Any]:
     """Run Monte Carlo LTV with both Pure Python and @njit(parallel=True) and measure speedup."""
     mrr_arr = master_df["mrr"].to_numpy(dtype=np.float64)
-    base_h = np.where(
-        master_df["plan_tier"].to_numpy() == "Enterprise",
-        0.022,
-        np.where(master_df["plan_tier"].to_numpy() == "Growth", 0.050, 0.095),
-    )
-    cycle_mult = np.where(master_df["is_annual"].to_numpy() == 1, 0.60, 1.12)
-    hazard_arr = (base_h * cycle_mult).astype(np.float64)
+    if fitted_monthly_hazard is None:
+        plan_rates = master_df.groupby("plan_tier")["churned"].mean().to_dict()
+        hazard_arr = np.clip(master_df["plan_tier"].map(plan_rates).to_numpy(dtype=np.float64) / 10.0, 0.005, 0.35)
+    else:
+        hazard_arr = np.asarray(fitted_monthly_hazard, dtype=np.float64)
 
     # Warmup JIT compilation on tiny slice
     _ = monte_carlo_ltv_njit_parallel(mrr_arr[:4], hazard_arr[:4], 10, max_months, 0.01)
@@ -249,8 +252,8 @@ def generate_diagnostic_plots(
     out = Path(plots_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # --- Figure 1: Cohort Retention, Survival Curves & LTV by Plan ---
-    fig1, axes1 = plt.subplots(1, 3, figsize=(19, 5.5))
+    # --- Figure 1: Cohort Retention, Kaplan-Meier Survival, Churn Breakdown & LTV ---
+    fig1, axes1 = plt.subplots(2, 2, figsize=(15, 10.5))
 
     ret_display = retention_matrix.iloc[:, :12]
     sns.heatmap(
@@ -259,27 +262,60 @@ def generate_diagnostic_plots(
         cmap="YlGnBu",
         vmin=0,
         vmax=100,
-        ax=axes1[0],
+        ax=axes1[0, 0],
         cbar_kws={"label": "Retention (%)"},
     )
-    axes1[0].set_title("Cohort Retention Heatmap (First 12 Months)")
-    axes1[0].set_xlabel("Tenure Month")
-    axes1[0].set_ylabel("Signup Cohort")
+    axes1[0, 0].set_title("Cohort Retention Heatmap (First 12 Months)")
+    axes1[0, 0].set_xlabel("Tenure Month")
+    axes1[0, 0].set_ylabel("Signup Cohort")
 
-    surv_mat = part_c_res["ufuncs"]["survival_matrix"]
-    months = np.arange(1, surv_mat.shape[1] + 1)
+    km_curves = part_b_res["survival"]["km_curves"]
     for tier in ["Enterprise", "Growth", "Starter"]:
-        mask = (master_df["plan_tier"] == tier).to_numpy()
-        axes1[1].plot(months, surv_mat[mask].mean(axis=0) * 100.0, linewidth=2.5, label=tier)
-    axes1[1].set_title("Predicted Weibull Survival Curves by Plan")
-    axes1[1].set_xlabel("Months Since Signup")
-    axes1[1].set_ylabel("Survival Probability (%)")
-    axes1[1].legend(title="Plan Tier")
+        c = km_curves[tier]
+        t = np.array(c["timeline"])
+        s = np.array(c["survival"]) * 100.0
+        lo = np.array(c["ci_lower"]) * 100.0
+        hi = np.array(c["ci_upper"]) * 100.0
+        axes1[0, 1].step(t, s, where="post", linewidth=2.2, label=tier)
+        axes1[0, 1].fill_between(t, lo, hi, step="post", alpha=0.16)
+    axes1[0, 1].set_title(
+        f"Kaplan-Meier Survival Curves by Plan (Weibull AFT C-Index={part_b_res['survival']['concordance_index']})"
+    )
+    axes1[0, 1].set_xlabel("Tenure (Months)")
+    axes1[0, 1].set_ylabel("Survival Probability (%)")
+    axes1[0, 1].legend(title="Plan Tier")
 
-    sns.boxplot(data=master_df, x="plan_tier", y="ltv_realized", order=["Starter", "Growth", "Enterprise"], ax=axes1[2])
-    axes1[2].set_title("Realized Customer LTV Distribution")
-    axes1[2].set_xlabel("Plan Tier")
-    axes1[2].set_ylabel("Realized LTV (USD)")
+    churn_counts = (
+        master_df.assign(Status=np.where(master_df["churned"] == 1, "Churned", "Active"))
+        .groupby(["plan_tier", "Status"], as_index=False)["customer_id"]
+        .count()
+        .rename(columns={"customer_id": "Customers"})
+    )
+    sns.barplot(
+        data=churn_counts,
+        x="plan_tier",
+        y="Customers",
+        hue="Status",
+        order=["Starter", "Growth", "Enterprise"],
+        palette={"Active": "#1b9e77", "Churned": "#d95f02"},
+        ax=axes1[1, 0],
+    )
+    axes1[1, 0].set_title(
+        f"Active vs Churned Customers (Overall Churn = {master_df['churned'].mean()*100:.1f}%)"
+    )
+    axes1[1, 0].set_xlabel("Plan Tier")
+    axes1[1, 0].set_ylabel("Customer Count")
+
+    sns.boxplot(
+        data=master_df,
+        x="plan_tier",
+        y="ltv_realized",
+        order=["Starter", "Growth", "Enterprise"],
+        ax=axes1[1, 1],
+    )
+    axes1[1, 1].set_title("Realized Customer LTV Distribution")
+    axes1[1, 1].set_xlabel("Plan Tier")
+    axes1[1, 1].set_ylabel("Realized LTV (USD)")
 
     fig1.tight_layout()
     fig1_path = out / "01_cohort_retention_and_survival.png"
@@ -355,6 +391,7 @@ def generate_diagnostic_plots(
     labels = ["Pure Python\n(estimated)", "Numba @njit\n(parallel=True)"]
     times = [mc_bench["python_estimated_ms"], mc_bench["numba_parallel_ms"]]
     bars = axes3[2].bar(labels, times, color=["#d95f02", "#1b9e77"])
+    axes3[2].set_ylim(0, max(times) * 1.15)
     axes3[2].set_title(f"Monte Carlo LTV Speedup ({mc_bench['speedup_x']}x Faster)")
     axes3[2].set_ylabel("Runtime (ms)")
     for bar, val in zip(bars, times):
@@ -379,7 +416,8 @@ def run_part_d(
     part_c_res: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Execute all Part D storage, parallel kernel, and visualization tasks."""
-    mc_bench = benchmark_mc_kernels(master_df)
+    fitted_hazard = part_b_res.get("survival", {}).get("fitted_monthly_hazard")
+    mc_bench = benchmark_mc_kernels(master_df, fitted_monthly_hazard=fitted_hazard)
     structured_arr = build_structured_customer_array(master_df, mc_bench["mc_ltv"])
     storage_info = persist_memmap_and_hdf5(
         structured_arr=structured_arr,

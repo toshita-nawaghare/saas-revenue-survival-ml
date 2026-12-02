@@ -18,7 +18,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -303,6 +303,23 @@ class SaaSDataPipeline:
         )
         return monthly
 
+    def compute_overall_churn_summary(self, master_df: pd.DataFrame) -> Dict[str, Any]:
+        """Compute top-level SaaS KPIs: total, active, churned counts and overall churn %."""
+        total = int(len(master_df))
+        churned = int(master_df["churned"].sum())
+        active = total - churned
+        churn_pct = round(100.0 * churned / max(total, 1), 2)
+        return {
+            "total_customers": total,
+            "active_customers": active,
+            "churned_customers": churned,
+            "overall_churn_pct": churn_pct,
+            "total_mrr": round(float(master_df["mrr"].sum()), 2),
+            "active_mrr": round(float(master_df.loc[master_df["churned"] == 0, "mrr"].sum()), 2),
+            "avg_mrr": round(float(master_df["mrr"].mean()), 2),
+            "avg_ltv": round(float(master_df["ltv_realized"].mean()), 2),
+        }
+
     def compute_plan_summary(self, master_df: pd.DataFrame) -> pd.DataFrame:
         """GroupBy method chaining summarizing retention, MRR, and LTV by plan tier."""
         return (
@@ -330,6 +347,7 @@ class SaaSDataPipeline:
         master_df = self.build_master_customer_table()
         retention_matrix, retention_long = self.build_cohort_retention_matrix()
         monthly_mrr = self.compute_monthly_mrr_series()
+        overall_summary = self.compute_overall_churn_summary(master_df)
         plan_summary = self.compute_plan_summary(master_df)
 
         master_path = self.processed_dir / "master_customers.csv"
@@ -354,6 +372,7 @@ class SaaSDataPipeline:
             "retention_matrix": retention_matrix,
             "retention_long": retention_long,
             "monthly_mrr": monthly_mrr,
+            "overall_summary": overall_summary,
             "plan_summary": plan_summary,
             "sample_account": sample_account,
             "paths": {

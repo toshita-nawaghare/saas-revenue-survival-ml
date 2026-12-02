@@ -112,6 +112,8 @@ def compute_ufunc_analytics(
     invoices_df: pd.DataFrame,
     horizon_months: int = 24,
     monthly_discount: float = 0.01,
+    fitted_scale_inv: np.ndarray | None = None,
+    weibull_rho: float = 1.05,
 ) -> Dict[str, Any]:
     """
     Demonstrate NumPy broadcasting + ufunc `.reduceat`, `.outer`, `.accumulate`
@@ -133,20 +135,18 @@ def compute_ufunc_analytics(
     pd_totals = inv_sorted.assign(paid=amounts).groupby("customer_id")["paid"].sum().to_numpy()
     max_diff = float(np.max(np.abs(reduceat_totals - pd_totals)))
 
-    # B. Broadcasting + Numba @vectorize Weibull survival curves
+    # B. Broadcasting + Numba @vectorize Weibull survival curves (fitted via lifelines WeibullAFT)
     mrr_vec = master_df["mrr"].to_numpy(dtype=np.float64)
-    # Estimate per-customer monthly hazard from plan tier & billing cycle
-    base_h = np.where(
-        master_df["plan_tier"].to_numpy() == "Enterprise",
-        0.022,
-        np.where(master_df["plan_tier"].to_numpy() == "Growth", 0.050, 0.095),
-    )
-    cycle_mult = np.where(master_df["is_annual"].to_numpy() == 1, 0.60, 1.12)
-    hazard_vec = base_h * cycle_mult  # shape (N,)
+    if fitted_scale_inv is None:
+        # Data-driven fallback from observed empirical churn rate per plan tier
+        plan_rates = master_df.groupby("plan_tier")["churned"].mean().to_dict()
+        hazard_vec = master_df["plan_tier"].map(plan_rates).to_numpy(dtype=np.float64) / 10.0
+    else:
+        hazard_vec = np.asarray(fitted_scale_inv, dtype=np.float64)
 
     months = np.arange(1, horizon_months + 1, dtype=np.float64)  # shape (H,)
     # Broadcast (N, 1) against (1, H) inside Numba @vectorize ufunc
-    survival_matrix = weibull_survival_ufunc(months[None, :], hazard_vec[:, None], 1.05)
+    survival_matrix = weibull_survival_ufunc(months[None, :], hazard_vec[:, None], float(weibull_rho))
 
     # Pure NumPy broadcasting discounted cashflows & np.add.accumulate
     discount_vec = 1.0 / ((1.0 + monthly_discount) ** np.arange(horizon_months, dtype=np.float64))
@@ -176,10 +176,21 @@ def compute_ufunc_analytics(
     }
 
 
-def run_part_c(master_df: pd.DataFrame, usage_df: pd.DataFrame, invoices_df: pd.DataFrame) -> Dict[str, Any]:
+def run_part_c(
+    master_df: pd.DataFrame,
+    usage_df: pd.DataFrame,
+    invoices_df: pd.DataFrame,
+    fitted_scale_inv: np.ndarray | None = None,
+    weibull_rho: float = 1.05,
+) -> Dict[str, Any]:
     """Execute all Part C NumPy & Numba deliverables."""
     layout_info = inspect_memory_layout_and_rolling_views(usage_df)
-    ufunc_info = compute_ufunc_analytics(master_df, invoices_df)
+    ufunc_info = compute_ufunc_analytics(
+        master_df,
+        invoices_df,
+        fitted_scale_inv=fitted_scale_inv,
+        weibull_rho=weibull_rho,
+    )
     return {
         "layout": layout_info,
         "ufuncs": ufunc_info,

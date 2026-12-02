@@ -14,6 +14,7 @@ Honors_Project/
 ├── requirements.txt
 ├── pyproject.toml
 ├── run_pipeline.py                        # Runs the full pipeline end to end
+├── app.py                                 # Interactive Streamlit dashboard & live predictor
 ├── spark_saas_pkg/                        # Installable PySpark ETL & audit package (.whl)
 │   ├── pyproject.toml
 │   └── src/saas_spark_audit/
@@ -41,8 +42,9 @@ Honors_Project/
    - Uses an abstract loader hierarchy (`BaseDataLoader`, `CSVDataLoader`, `JSONDataLoader`, `LoaderFactory`) with custom validation exceptions (`IngestionError`, `SchemaMismatchError`, `DataValidationError`).
    - Joins all four tables into a customer-level feature table and builds wide/long cohort retention matrices.
 
-2. **Statistical & Machine Learning Models (`part_b_modeling.py`)**
+2. **Statistical, Survival & Machine Learning Models (`part_b_modeling.py`)**
    - Fits a `statsmodels` OLS model for LTV using declarative Patsy formulas with `Treatment`/`Sum` contrasts and interaction terms (`plan_tier * seats`, `tenure_months:avg_tickets`), along with Durbin-Watson, Jarque-Bera, Breusch-Pagan, and VIF checks.
+   - Fits `lifelines` `KaplanMeierFitter` survival curves (with 95% CI) and a `WeibullAFTFitter` survival regression model on right-censored tenure data.
    - Forecasts 6-month total MRR using `ARIMA(1, 1, 1)` with ADF and Ljung-Box diagnostics.
    - Trains leak-free scikit-learn `Pipeline` + `ColumnTransformer` models (`LogisticRegression`, `RandomForestClassifier`, and `GradientBoostingRegressor`) with `StratifiedKFold` cross-validation.
 
@@ -93,7 +95,13 @@ Generated artifacts are saved to:
 - `outputs/models/saas_churn_ltv_net.pt` — trained PyTorch checkpoint
 - `outputs/catalyst_plan.txt` and `outputs/summary_report.json`
 
-### 4. Run tests
+### 4. Launch the interactive Streamlit dashboard
+
+```powershell
+streamlit run app.py
+```
+
+### 5. Run tests
 
 ```powershell
 pytest -v
